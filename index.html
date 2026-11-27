@@ -12,7 +12,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.29/jspdf.plugin.autotable.min.js"></script>
   <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
   <style>
     :root {
       --bg-cream: #f8f6f0;
@@ -644,7 +644,9 @@
       measurementId: "G-HVM8V6NFN8"
     };
     firebase.initializeApp(firebaseConfig);
-    const db=firebase.firestore(), ACTIVE_DOC_ID="seatingState_v38";
+    const rtdb = firebase.database(), ACTIVE_DOC_ID = "seatingState_v38";
+    const stateRef = rtdb.ref(`cet2026/${ACTIVE_DOC_ID}`);
+
     const _K = {
       admin: [65,100,109,105,110,49,50,51,52,53],
       registration: [67,69,84,95,71,114,97,100,117,97,116,105,111,110,64,50,48,50,54],
@@ -808,79 +810,56 @@
       try{localStorage.setItem("cet2026_permanent_absentees",JSON.stringify(absenteeRecords));}catch(e){}
     }
 
-    async function migratePreviousCloudRosters(){
-      const oldDocs=["seatingState_v36","seatingState_v35","seatingState_v34","seatingState_v33","seatingState_v32","seatingState_v31","seatingState_v30"];
-      let changed=false;
-      for(const dName of oldDocs){
-        try{
-          const snap=await db.collection("cet2026").doc(dName).get();
-          if(snap.exists){
-            const data=snap.data();
-            if(data?.absenteeRecords){
-              for(const [ak,av] of Object.entries(data.absenteeRecords)){
-                const c=normalizeSeatCode(ak);
-                if(absenteeRecords[c]===undefined){absenteeRecords[c]=Boolean(av);changed=true;}
-              }
-            }
-            if(data?.studentRoster){
-              for(const [k,v] of Object.entries(data.studentRoster)){
-                if(v&&(v.name||v.absent)){
-                  const c=normalizeSeatCode(k,v.dept||v.branch||"");
-                  if(v.absent&&absenteeRecords[c]===undefined){absenteeRecords[c]=true;changed=true;}
-                  if(!studentRoster[c]?.name&&v.name){studentRoster[c]=v;changed=true;}
-                }
-              }
-            }
-          }
-        }catch(e){}
-      }
-      if(changed){saveAllCloudStorage();buildAndRenderMap();}
-    }
-
-    function initFirestoreListener(){
+    function initRealtimeDatabaseListener(){
       buildAndRenderMap();
-      db.collection("cet2026").doc(ACTIVE_DOC_ID).onSnapshot((doc)=>{
-        if(doc.exists){
-          const d=doc.data();
-          if(d.layoutConfig){
-            layoutConfig=d.layoutConfig;
-            const archAlloc=layoutConfig.allocations?.find(a=>a.dept==="Arch");
-            if(archAlloc&&archAlloc.count===90)archAlloc.count=86;
-            const b6=layoutConfig.blocks?.find(b=>b.id===6);
-            if(b6&&(!b6.cols||b6.cols<8)){b6.cols=8;b6.spec="Column 6 · 13 ft · 8 chairs";}
+      stateRef.on("value", (snapshot) => {
+        if (snapshot.exists()) {
+          const d = snapshot.val();
+          if (d.layoutConfig) {
+            layoutConfig = d.layoutConfig;
+            const archAlloc = layoutConfig.allocations?.find(a => a.dept === "Arch");
+            if (archAlloc && archAlloc.count === 90) archAlloc.count = 86;
+            const b6 = layoutConfig.blocks?.find(b => b.id === 6);
+            if (b6 && (!b6.cols || b6.cols < 8)) { b6.cols = 8; b6.spec = "Column 6 · 13 ft · 8 chairs"; }
           }
-          if(d.absenteeRecords){
-            for(const [ak,av] of Object.entries(d.absenteeRecords)){
-              const c=normalizeSeatCode(ak);
-              absenteeRecords[c]=Boolean(av);
+          if (d.absenteeRecords) {
+            for (const [ak, av] of Object.entries(d.absenteeRecords)) {
+              const c = normalizeSeatCode(ak);
+              absenteeRecords[c] = Boolean(av);
             }
           }
-          if(d.studentRoster){
-            for(const [k,v] of Object.entries(d.studentRoster)){
-              const c=normalizeSeatCode(k,v?.dept||v?.branch||"");
-              if(v?.absent&&absenteeRecords[c]===undefined)absenteeRecords[c]=true;
-              studentRoster[c]={...(studentRoster[c]||{}),...v,absent:absenteeRecords[c]!==undefined?Boolean(absenteeRecords[c]):Boolean(v?.absent)};
+          if (d.studentRoster) {
+            for (const [k, v] of Object.entries(d.studentRoster)) {
+              const c = normalizeSeatCode(k, v?.dept || v?.branch || "");
+              if (v?.absent && absenteeRecords[c] === undefined) absenteeRecords[c] = true;
+              studentRoster[c] = { ...(studentRoster[c] || {}), ...v, absent: absenteeRecords[c] !== undefined ? Boolean(absenteeRecords[c]) : Boolean(v?.absent) };
             }
           }
-          if(d.seatOverrides)seatOverrides=d.seatOverrides;
-          if(d.convocationProgress)convocationProgress=d.convocationProgress;
-          if(d.facultyDesignations)facultyDesignations={...DEFAULT_FACULTY_DESIGNATIONS,...d.facultyDesignations};
+          if (d.seatOverrides) seatOverrides = d.seatOverrides;
+          if (d.convocationProgress) convocationProgress = d.convocationProgress;
+          if (d.facultyDesignations) facultyDesignations = { ...DEFAULT_FACULTY_DESIGNATIONS, ...d.facultyDesignations };
           normalizeAllLoadedRosterKeys();
-          buildAndRenderMap();renderLiveProgressBanner();
-          if(unlockedRoles.admin){renderAdminConfigTables();populateAdminFacSelect();}
-          if(unlockedRoles.faculty)renderFacultyProgressTable();
-          if(unlockedRoles.registration)renderRegistrationTable();
-          if(Object.keys(studentRoster).length===0)migratePreviousCloudRosters();
-        }else{migratePreviousCloudRosters();saveAllCloudStorage();}
-      },()=>{buildAndRenderMap();renderLiveProgressBanner();});
+          buildAndRenderMap(); renderLiveProgressBanner();
+          if (unlockedRoles.admin) { renderAdminConfigTables(); populateAdminFacSelect(); }
+          if (unlockedRoles.faculty) renderFacultyProgressTable();
+          if (unlockedRoles.registration) renderRegistrationTable();
+        } else {
+          saveAllCloudStorage();
+        }
+      }, () => { buildAndRenderMap(); renderLiveProgressBanner(); });
     }
 
     function saveAllCloudStorage(){
       normalizeAllLoadedRosterKeys();
-      db.collection("cet2026").doc(ACTIVE_DOC_ID).set({
-        layoutConfig,studentRoster,absenteeRecords,seatOverrides,convocationProgress,facultyDesignations,
-        updatedAt:firebase.firestore.FieldValue.serverTimestamp()
-      },{merge:true}).catch(e=>console.error(e));
+      stateRef.update({
+        layoutConfig,
+        studentRoster,
+        absenteeRecords,
+        seatOverrides,
+        convocationProgress,
+        facultyDesignations,
+        updatedAt: firebase.database.ServerValue.TIMESTAMP
+      }).catch(e => console.error(e));
     }
 
     function makeNumberedFacSeat(fCode){
@@ -1805,11 +1784,8 @@
       const ex=getRosterEntry(c)||{name:"Unassigned Student",regNo:"",branch:"",stream:""};
       ex.absent=Boolean(isA);
       studentRoster[c]=ex;
-      db.collection("cet2026").doc(ACTIVE_DOC_ID).set({
-        absenteeRecords:{[c]:Boolean(isA)},
-        studentRoster:{[c]:ex},
-        updatedAt:firebase.firestore.FieldValue.serverTimestamp()
-      },{merge:true}).catch(()=>saveAllCloudStorage());
+      stateRef.child(`absenteeRecords/${c}`).set(Boolean(isA));
+      stateRef.child(`studentRoster/${c}`).set(ex);
       renderRegistrationTable();buildAndRenderMap();
     }
 
@@ -1883,7 +1859,7 @@
             }
           });
         });
-        saveAllCloudStorage();buildAndRenderMap();alert(`Successfully synced ${cnt} students for ${selectedDeptForExcel} to Firebase Cloud!`);
+        saveAllCloudStorage();buildAndRenderMap();alert(`Successfully synced ${cnt} students for ${selectedDeptForExcel} to Firebase Realtime Database!`);
       };
       reader.readAsArrayBuffer(fi.files[0]);
     }
@@ -1921,7 +1897,7 @@
     function resetDefaultLayoutConfig(){if(!confirm("Reset to the official 2026 layout?"))return;layoutConfig=JSON.parse(JSON.stringify(DEFAULT_LAYOUT));facultyDesignations=JSON.parse(JSON.stringify(DEFAULT_FACULTY_DESIGNATIONS));saveAllCloudStorage();buildAndRenderMap();renderAdminConfigTables();renderDeptPills();populateAdminFacSelect();}
 
     window.addEventListener("resize",()=>requestAnimationFrame(()=>{alignExitStepsWithCentralPassage();updateScaleWrapperBounds();}));
-    window.addEventListener("DOMContentLoaded",initFirestoreListener);
+    window.addEventListener("DOMContentLoaded",initRealtimeDatabaseListener);
   </script>
 </body>
 </html>
